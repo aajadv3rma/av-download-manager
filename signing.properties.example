@@ -1,0 +1,6 @@
+# Copy this file to signing.properties (git-ignored) and fill in your values.
+# NEVER commit signing.properties or your .keystore/.jks file!
+storeFile=release.keystore
+storePassword=YOUR_STORE_PASSWORD
+keyAlias=YOUR_KEY_ALIAS
+keyPassword=YOUR_KEY_PASSWORD
