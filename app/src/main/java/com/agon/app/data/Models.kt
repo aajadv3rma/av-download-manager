@@ -78,6 +78,14 @@ data class Store(val items: List<DownloadItem> = emptyList(), val usage: Map<Lon
 
 enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
 
+enum class SearchEngine(val label: String, val searchUrl: String) {
+    GOOGLE("Google", "https://www.google.com/search?q="),
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q="),
+    BING("Bing", "https://www.bing.com/search?q="),
+    YAHOO("Yahoo", "https://search.yahoo.com/search?q="),
+    ECOSIA("Ecosia", "https://www.ecosia.org/search?q=");
+}
+
 data class AppSettings(
     val connections: Int = 8,
     val maxParallel: Int = 3,
@@ -87,6 +95,7 @@ data class AppSettings(
     val retries: Int = 5,
     val notifyOnComplete: Boolean = true,
     val theme: ThemeMode = ThemeMode.SYSTEM,
+    val searchEngine: SearchEngine = SearchEngine.GOOGLE,
 )
 
 enum class NetworkGate { OPEN, OFFLINE, WAITING_FOR_WIFI }

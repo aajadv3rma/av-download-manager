@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agon.app.data.FileExporter
+import com.agon.app.data.SearchEngine
 import com.agon.app.data.ThemeMode
 import com.agon.app.ui.components.ConnectionSlider
 import com.agon.app.viewmodel.AppViewModel
@@ -55,6 +56,16 @@ fun SettingsScreen(vm: AppViewModel) {
                 Toggle("Continue after restart", "Pick up unfinished downloads when the app opens", s.autoResume) { vm.saveSettings(s.copy(autoResume = it)) }
                 Stepper("Retries per part", s.retries, 0..15) { vm.saveSettings(s.copy(retries = it)) }
             }
+            Group("Browser & Search Engine") {
+                Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+                    Text("Default search engine", style = MaterialTheme.typography.bodyLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SearchEngine.entries.forEach { engine ->
+                            FilterChip(s.searchEngine == engine, { vm.saveSettings(s.copy(searchEngine = engine)) }, { Text(engine.label) })
+                        }
+                    }
+                }
+            }
             Group("Appearance and alerts") {
                 Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
                     Text("Theme", style = MaterialTheme.typography.bodyLarge)
@@ -87,7 +98,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
             Text(
-                "Files are saved in Download/${FileExporter.FOLDER}.\nVersion 1.0",
+                "Files are saved in Download/${FileExporter.FOLDER}.\nVersion 1.2",
                 Modifier.fillMaxWidth().padding(bottom = 16.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

@@ -23,6 +23,7 @@ class SettingsStore(private val context: Context) {
     private val retries = intPreferencesKey("retries")
     private val notify = booleanPreferencesKey("notify")
     private val theme = stringPreferencesKey("theme")
+    private val searchEngine = stringPreferencesKey("search_engine")
 
     val flow: Flow<AppSettings> = context.dataStore.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
@@ -37,6 +38,7 @@ class SettingsStore(private val context: Context) {
                 retries = p[retries] ?: d.retries,
                 notifyOnComplete = p[notify] ?: d.notifyOnComplete,
                 theme = ThemeMode.entries.firstOrNull { it.name == p[theme] } ?: d.theme,
+                searchEngine = SearchEngine.entries.firstOrNull { it.name == p[searchEngine] } ?: d.searchEngine,
             )
         }
 
@@ -50,6 +52,7 @@ class SettingsStore(private val context: Context) {
             p[retries] = s.retries
             p[notify] = s.notifyOnComplete
             p[theme] = s.theme.name
+            p[searchEngine] = s.searchEngine.name
         }
     }
 }

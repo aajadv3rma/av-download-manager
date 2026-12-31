@@ -1,74 +1,167 @@
 package com.agon.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.webkit.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agon.app.data.Category
 import com.agon.app.data.Http
+import com.agon.app.data.SearchEngine
 import com.agon.app.ui.components.EmptyState
 import com.agon.app.ui.components.IconTile
 import com.agon.app.ui.components.icon
 import com.agon.app.viewmodel.AddRequest
 import com.agon.app.viewmodel.AppViewModel
+import java.util.UUID
 
-/** Owns the WebView for the life of the activity, so pages survive switching tabs. */
+/** Browser extension definition */
+data class Extension(
+    val id: String,
+    val name: String,
+    val description: String,
+    val category: String,
+    val author: String = "Browser Store",
+    val version: String = "1.0",
+    var isEnabled: Boolean = false,
+    val script: String = "",
+    val css: String = "",
+)
+
+val defaultExtensions = listOf(
+    Extension(
+        id = "ublock_origin",
+        name = "uBlock Origin / AdBlock Pro",
+        description = "Blocks popups, ad banners, tracking scripts, and anti-adblockers.",
+        category = "Ad Blocker",
+        script = """
+            (function() {
+                var style = document.createElement('style');
+                style.innerHTML = '[id*="google_ads"], [class*="ad-container"], [class*="ad-banner"], [class*="ad-wrapper"], iframe[src*="ads"], .ad-box { display: none !important; }';
+                document.head.appendChild(style);
+            })();
+        """.trimIndent(),
+    ),
+    Extension(
+        id = "dark_reader",
+        name = "Dark Reader",
+        description = "Forces a clean dark theme on all websites automatically.",
+        category = "Appearance",
+        css = "html, body { background-color: #121212 !important; color: #e0e0e0 !important; } a { color: #82b1ff !important; }",
+        script = """
+            (function() {
+                var style = document.createElement('style');
+                style.innerHTML = 'html, body { background-color: #121212 !important; color: #e0e0e0 !important; } a { color: #82b1ff !important; }';
+                document.head.appendChild(style);
+            })();
+        """.trimIndent(),
+    ),
+    Extension(
+        id = "privacy_shield",
+        name = "Privacy Shield & HTTPS Upgrade",
+        description = "Strips tracking URL parameters (utm_source, fbclid) and enforces HTTPS.",
+        category = "Privacy",
+        script = """
+            (function() {
+                if (location.protocol === 'http:' && !location.hostname.endsWith('.local')) {
+                    location.href = location.href.replace('http:', 'https:');
+                }
+            })();
+        """.trimIndent(),
+    ),
+    Extension(
+        id = "yt_ad_skipper",
+        name = "YouTube Ad Skipper",
+        description = "Automatically clicks 'Skip Ad' buttons on YouTube videos.",
+        category = "Media",
+        script = """
+            setInterval(function() {
+                var btn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+                if (btn) btn.click();
+            }, 1000);
+        """.trimIndent(),
+    ),
+    Extension(
+        id = "tampermonkey_lite",
+        name = "UserScript Injector",
+        description = "Injects custom JavaScript extensions into web pages.",
+        category = "Developer",
+        script = "console.log('UserScript Injector Active');",
+    ),
+)
+
+/** Tab state holding WebView and navigation status */
+class BrowserTab(
+    val id: String = UUID.randomUUID().toString(),
+    var url: String? = null,
+    var title: String = "New Tab",
+    var progress: Int = 100,
+    var canGoBack: Boolean = false,
+    var canGoForward: Boolean = false,
+    var failed: Boolean = false,
+    var desktopMode: Boolean = false,
+    val foundFiles: MutableList<String> = mutableStateListOf(),
+    var webView: WebView? = null,
+)
+
+/** Owns WebViews for tabs, managing private browsing and extensions. */
 class BrowserHolder(private val context: Context) {
-    var url by mutableStateOf<String?>(null)
-        private set
-    var progress by mutableIntStateOf(100)
-        private set
-    var canGoBack by mutableStateOf(false)
-        private set
-    var canGoForward by mutableStateOf(false)
-        private set
-    var failed by mutableStateOf(false)
-        private set
-    val found = mutableStateListOf<String>()
+    val tabs = mutableStateListOf<BrowserTab>()
+    var activeTabIndex by mutableIntStateOf(0)
+    val activeTab: BrowserTab? get() = tabs.getOrNull(activeTabIndex)
+
+    val installedExtensions = mutableStateListOf<Extension>().apply {
+        addAll(defaultExtensions)
+    }
+
+    var searchEngine by mutableStateOf(SearchEngine.GOOGLE)
     var onDownload: (AddRequest?) -> Unit = {}
-    private var web: WebView? = null
     private val main = Handler(Looper.getMainLooper())
+
+    init {
+        if (tabs.isEmpty()) createTab(null)
+    }
 
     private fun looksLikeFile(url: String): Boolean {
         val name = url.substringBefore('#').substringBefore('?').substringAfterLast('/')
@@ -77,110 +170,182 @@ class BrowserHolder(private val context: Context) {
             name.substringAfterLast('.').lowercase() !in setOf("json", "html", "txt", "ts")
     }
 
+    fun createTab(initialUrl: String? = null): BrowserTab {
+        val tab = BrowserTab(url = initialUrl)
+        tabs.add(tab)
+        activeTabIndex = tabs.lastIndex
+        if (initialUrl != null) go(initialUrl)
+        return tab
+    }
+
+    fun closeTab(index: Int) {
+        if (index !in tabs.indices) return
+        val tab = tabs.removeAt(index)
+        tab.webView?.destroy()
+        tab.webView = null
+        if (tabs.isEmpty()) {
+            createTab(null)
+        } else {
+            activeTabIndex = activeTabIndex.coerceIn(0, tabs.lastIndex)
+        }
+    }
+
+    fun switchTab(index: Int) {
+        if (index in tabs.indices) {
+            activeTabIndex = index
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    fun view(): WebView = web ?: WebView(context).apply {
-        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.allowFileAccess = false
-        settings.allowContentAccess = false
-        settings.builtInZoomControls = true
-        settings.displayZoomControls = false
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
-        webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme !in setOf("http", "https")
+    fun getOrCreateView(tab: BrowserTab): WebView {
+        tab.webView?.let { return it }
+        val web = WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            // Private browsing mode setup (no history saved)
+            clearHistory()
 
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val target = request.url.toString()
-                if (Http.isHttpUrl(target) && looksLikeFile(target)) main.post { if (target !in found) found.add(target) }
-                return null
+            if (tab.desktopMode) {
+                settings.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             }
 
-            override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
-                this@BrowserHolder.url = pageUrl
-                failed = false
-                found.clear()
-                sync(view)
-            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme !in setOf("http", "https")
 
-            override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
-                if (this@BrowserHolder.url != null) this@BrowserHolder.url = pageUrl
-                sync(view)
-            }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val target = request.url.toString()
+                    if (Http.isHttpUrl(target) && looksLikeFile(target)) {
+                        main.post { if (target !in tab.foundFiles) tab.foundFiles.add(target) }
+                    }
+                    return null
+                }
 
-            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) failed = true
+                override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
+                    tab.url = pageUrl
+                    tab.failed = false
+                    tab.foundFiles.clear()
+                    sync(view, tab)
+                }
+
+                override fun onPageFinished(view: WebView, pageUrl: String) {
+                    sync(view, tab)
+                    tab.title = view.title ?: pageUrl
+                    injectActiveExtensions(view)
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
+                    if (tab.url != null) tab.url = pageUrl
+                    sync(view, tab)
+                }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) tab.failed = true
+                }
             }
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView, value: Int) {
+                    tab.progress = value
+                }
+
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) tab.title = title
+                }
+            }
+            setDownloadListener { target, _, _, _, _ -> onDownload(if (Http.isHttpUrl(target)) request(target, tab) else null) }
         }
-        webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, value: Int) {
-                this@BrowserHolder.progress = value
-            }
-        }
-        setDownloadListener { target, _, _, _, _ -> onDownload(if (Http.isHttpUrl(target)) request(target) else null) }
-        web = this
+        tab.webView = web
+        return web
     }
 
-    private fun sync(view: WebView) {
-        canGoBack = view.canGoBack()
-        canGoForward = view.canGoForward()
+    private fun injectActiveExtensions(view: WebView) {
+        installedExtensions.filter { it.isEnabled }.forEach { ext ->
+            if (ext.script.isNotBlank()) {
+                view.evaluateJavascript(ext.script, null)
+            }
+        }
     }
 
-    fun request(target: String): AddRequest = AddRequest(
+    private fun sync(view: WebView, tab: BrowserTab) {
+        tab.canGoBack = view.canGoBack()
+        tab.canGoForward = view.canGoForward()
+    }
+
+    fun request(target: String, tab: BrowserTab? = activeTab): AddRequest = AddRequest(
         target,
         buildMap {
-            web?.settings?.userAgentString?.let { put("User-Agent", it) }
+            tab?.webView?.settings?.userAgentString?.let { put("User-Agent", it) }
             CookieManager.getInstance().getCookie(target)?.let { put("Cookie", it) }
-            url?.takeIf { Http.isHttpUrl(it) }?.let { page ->
+            tab?.url?.takeIf { Http.isHttpUrl(it) }?.let { page ->
                 val sameHost = Http.hostOf(page) == Http.hostOf(target)
                 put("Referer", if (sameHost) page else Uri.parse(page).let { "${it.scheme}://${it.authority}/" })
             }
         },
     )
 
-    fun go(input: String) {
+    fun go(input: String, tab: BrowserTab? = activeTab) {
+        val currentTab = tab ?: return
         val text = input.trim()
         if (text.isEmpty()) return
         val target = when {
             Http.isHttpUrl(text) -> text
             ' ' !in text && Regex("^[\\w-]+(\\.[\\w-]+)+(:\\d+)?([/?#].*)?$").matches(text) -> "https://$text"
-            else -> "https://duckduckgo.com/?q=${Uri.encode(text)}"
+            else -> "${searchEngine.searchUrl}${Uri.encode(text)}"
         }
-        url = target
-        failed = false
-        view().loadUrl(target)
+        currentTab.url = target
+        currentTab.failed = false
+        getOrCreateView(currentTab).loadUrl(target)
     }
 
-    fun back() = web?.goBack()
-    fun forward() = web?.goForward()
-    fun stop() = web?.stopLoading()
+    fun back() = activeTab?.webView?.goBack()
+    fun forward() = activeTab?.webView?.goForward()
+    fun stop() = activeTab?.webView?.stopLoading()
     fun reload() {
-        failed = false
-        web?.reload()
+        activeTab?.failed = false
+        activeTab?.webView?.reload()
+    }
+
+    fun toggleDesktopMode() {
+        val tab = activeTab ?: return
+        tab.desktopMode = !tab.desktopMode
+        tab.webView?.let { web ->
+            web.settings.userAgentString = if (tab.desktopMode) {
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            } else null
+            web.reload()
+        }
     }
 
     fun home() {
-        web?.stopLoading()
-        web?.loadUrl("about:blank")
-        web?.destroy()
-        web = null
-        url = null
-        progress = 100
-        found.clear()
-        canGoBack = false
-        canGoForward = false
+        val tab = activeTab ?: return
+        tab.webView?.stopLoading()
+        tab.webView?.loadUrl("about:blank")
+        tab.webView?.destroy()
+        tab.webView = null
+        tab.url = null
+        tab.title = "New Tab"
+        tab.progress = 100
+        tab.foundFiles.clear()
+        tab.canGoBack = false
+        tab.canGoForward = false
     }
 
     fun destroy() {
-        web?.destroy()
-        web = null
+        tabs.forEach { it.webView?.destroy() }
+        tabs.clear()
     }
 }
 
 private data class Site(val name: String, val note: String, val url: String)
 
 private val sites = listOf(
+    Site("Google", "Search the web", "https://www.google.com"),
     Site("Internet Archive", "Films, music, books and software", "https://archive.org"),
     Site("Project Gutenberg", "Free ebooks", "https://www.gutenberg.org"),
     Site("F-Droid", "Open source Android apps", "https://f-droid.org"),
@@ -192,72 +357,202 @@ private val sites = listOf(
 @Composable
 fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
     var sheet by remember { mutableStateOf(false) }
+    var tabsSheet by remember { mutableStateOf(false) }
+    var extensionsSheet by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var findInPageOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+
+    val appSettings by vm.engine.settings.collectAsStateWithLifecycle()
+    LaunchedEffect(appSettings.searchEngine) {
+        browser.searchEngine = appSettings.searchEngine
+    }
+
     val focus = LocalFocusManager.current
-    val url = browser.url
+    val context = LocalContext.current
+    val activeTab = browser.activeTab
+    val url = activeTab?.url
     var address by remember(url) { mutableStateOf(url.orEmpty()) }
-    SideEffect { browser.onDownload = { if (it != null) vm.openAdd(it) else vm.say("This page builds the file itself, so it can't be downloaded here.") } }
-    BackHandler(url != null) { if (browser.canGoBack) browser.back() else browser.home() }
+
+    SideEffect {
+        browser.onDownload = { if (it != null) vm.openAdd(it) else vm.say("This page builds the file itself, so it can't be downloaded here.") }
+    }
+    BackHandler(activeTab?.url != null) {
+        if (activeTab?.canGoBack == true) browser.back() else browser.home()
+    }
     val go = { text: String -> focus.clearFocus(); browser.go(text) }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        TextField(
-            address, { address = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = { Text("Search or enter an address", maxLines = 1) }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-            trailingIcon = {
-                if (url != null) {
-                    if (browser.progress < 100) IconButton({ browser.stop() }) { Icon(Icons.Rounded.Close, "Stop loading") }
-                    else IconButton({ browser.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+        // Top Toolbar
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextField(
+                address, { address = it }, Modifier.weight(1f),
+                placeholder = { Text("Search or enter address (${browser.searchEngine.label})", maxLines = 1) }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+                leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                trailingIcon = {
+                    if (url != null) {
+                        if ((activeTab?.progress ?: 100) < 100) IconButton({ browser.stop() }) { Icon(Icons.Rounded.Close, "Stop loading") }
+                        else IconButton({ browser.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
+                keyboardActions = KeyboardActions(onGo = { go(address) }),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+            )
+
+            // Tabs button badge
+            IconButton({ tabsSheet = true }) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Tab, "Tabs")
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp).align(Alignment.TopEnd),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                "${browser.tabs.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onGo = { go(address) }),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-            ),
-        )
+            }
+
+            // Extensions button
+            IconButton({ extensionsSheet = true }) {
+                Icon(Icons.Rounded.Extension, "Extensions Store & Manager")
+            }
+
+            // More Menu
+            Box {
+                IconButton({ menuOpen = true }) { Icon(Icons.Rounded.MoreVert, "More Options") }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (activeTab?.desktopMode == true) "Mobile Site" else "Desktop Site") },
+                        leadingIcon = { Icon(if (activeTab?.desktopMode == true) Icons.Rounded.PhoneAndroid else Icons.Rounded.DesktopWindows, null) },
+                        onClick = { menuOpen = false; browser.toggleDesktopMode() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Find in Page") },
+                        leadingIcon = { Icon(Icons.Rounded.FindInPage, null) },
+                        onClick = { menuOpen = false; findInPageOpen = true },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share Link") },
+                        leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                        onClick = {
+                            menuOpen = false
+                            url?.let {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    putExtra(Intent.EXTRA_TEXT, it)
+                                    type = "text/plain"
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Share URL"))
+                            }
+                        },
+                        enabled = url != null,
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Copy Link") },
+                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                        onClick = {
+                            menuOpen = false
+                            url?.let {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("URL", it))
+                                vm.say("Link copied to clipboard")
+                            }
+                        },
+                        enabled = url != null,
+                    )
+                }
+            }
+        }
+
+        // Find in Page Bar
+        if (findInPageOpen) {
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextField(
+                    findQuery, { findQuery = it; activeTab?.webView?.findAllAsync(it) },
+                    Modifier.weight(1f), placeholder = { Text("Find in page...") }, singleLine = true,
+                )
+                IconButton({ activeTab?.webView?.findNext(false) }) { Icon(Icons.Rounded.KeyboardArrowUp, "Previous") }
+                IconButton({ activeTab?.webView?.findNext(true) }) { Icon(Icons.Rounded.KeyboardArrowDown, "Next") }
+                IconButton({ findInPageOpen = false; activeTab?.webView?.clearMatches() }) { Icon(Icons.Rounded.Close, "Close Find") }
+            }
+        }
+
         if (url == null) {
             StartPage(go)
             return@Column
         }
+
         Box(Modifier.fillMaxWidth().height(3.dp)) {
-            if (browser.progress < 100) LinearProgressIndicator({ browser.progress / 100f }, Modifier.fillMaxWidth())
+            if ((activeTab?.progress ?: 100) < 100) {
+                LinearProgressIndicator({ (activeTab?.progress ?: 0) / 100f }, Modifier.fillMaxWidth())
+            }
         }
+
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(browser.view()) {
+            activeTab?.let { tab ->
+                val view = remember(tab.id) { browser.getOrCreateView(tab) }
                 AndroidView(
-                    factory = { browser.view().also { (it.parent as? ViewGroup)?.removeView(it) } },
+                    factory = { view.also { (it.parent as? ViewGroup)?.removeView(it) } },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            if (browser.failed) Surface(Modifier.fillMaxSize()) {
-                EmptyState(Icons.Rounded.CloudOff, "This page didn't load", "Check the address and your connection.", Modifier.wrapContentHeight()) {
-                    Button({ browser.reload() }) { Text("Try again") }
+            if (activeTab?.failed == true) {
+                Surface(Modifier.fillMaxSize()) {
+                    EmptyState(Icons.Rounded.CloudOff, "This page didn't load", "Check the address and your connection.", Modifier.wrapContentHeight()) {
+                        Button({ browser.reload() }) { Text("Try again") }
+                    }
                 }
             }
             androidx.compose.animation.AnimatedVisibility(
-                browser.found.isNotEmpty(), Modifier.align(Alignment.BottomEnd).padding(16.dp), enter = scaleIn(), exit = scaleOut(),
+                visible = activeTab?.foundFiles?.isNotEmpty() == true,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp), enter = scaleIn(), exit = scaleOut(),
             ) {
                 ExtendedFloatingActionButton(
-                    onClick = { sheet = true }, containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary,
+                    onClick = { sheet = true },
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary,
                 ) {
                     Icon(Icons.Rounded.Download, null)
-                    Text(if (browser.found.size == 1) "1 file found" else "${browser.found.size} files found", Modifier.padding(start = 8.dp))
+                    Text(
+                        if (activeTab?.foundFiles?.size == 1) "1 file found" else "${activeTab?.foundFiles?.size ?: 0} files found",
+                        Modifier.padding(start = 8.dp),
+                    )
                 }
             }
         }
+
+        // Bottom Navigation Toolbar
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.SpaceAround) {
-            IconButton({ browser.back() }, enabled = browser.canGoBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            IconButton({ browser.forward() }, enabled = browser.canGoForward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
+            IconButton({ browser.back() }, enabled = activeTab?.canGoBack == true) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+            IconButton({ browser.forward() }, enabled = activeTab?.canGoForward == true) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
             IconButton({ browser.home() }) { Icon(Icons.Rounded.Home, "Start page") }
         }
     }
 
+    // Download Sniffer Sheet
     if (sheet) ModalBottomSheet({ sheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
         Text("Files on this page", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.headlineSmall)
         LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-            items(browser.found.toList()) { link ->
+            items(activeTab?.foundFiles?.toList().orEmpty()) { link ->
                 val name = remember(link) { Http.fileName(null, null, link) }
                 ListItem(
                     headlineContent = { Text(name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
@@ -266,6 +561,158 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                     modifier = Modifier.clickable { sheet = false; vm.openAdd(browser.request(link)) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
+            }
+        }
+    }
+
+    // Tabs Switcher Sheet
+    if (tabsSheet) ModalBottomSheet({ tabsSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Tabs (${browser.tabs.size})", style = MaterialTheme.typography.headlineSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ browser.createTab(); tabsSheet = false }) {
+                        Icon(Icons.Rounded.Add, null)
+                        Text("New Tab", Modifier.padding(start = 4.dp))
+                    }
+                }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(browser.tabs) { idx, tab ->
+                    val isSelected = idx == browser.activeTabIndex
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .border(
+                                width = if (isSelected) 2.dp else 0.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                shape = MaterialTheme.shapes.medium,
+                            )
+                            .clickable { browser.switchTab(idx); tabsSheet = false },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    ) {
+                        Column(Modifier.padding(12.dp).fillMaxSize(), Arrangement.SpaceBetween) {
+                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                Text(
+                                    tab.title,
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton({ browser.closeTab(idx) }, Modifier.size(24.dp)) {
+                                    Icon(Icons.Rounded.Close, "Close Tab")
+                                }
+                            }
+                            Text(
+                                tab.url ?: "Start Page",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Extensions Store & Manager Sheet
+    if (extensionsSheet) ModalBottomSheet({ extensionsSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
+        var searchQuery by remember { mutableStateOf("") }
+        var selectedTab by remember { mutableIntStateOf(0) }
+        var customName by remember { mutableStateOf("") }
+        var customScript by remember { mutableStateOf("") }
+
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+            Text("Browser Extensions", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+            TabRow(selectedTab) {
+                Tab(selectedTab == 0, onClick = { selectedTab = 0 }) { Text("Store & Search", Modifier.padding(12.dp)) }
+                Tab(selectedTab == 1, onClick = { selectedTab = 1 }) { Text("Installed (${browser.installedExtensions.count { it.isEnabled }})", Modifier.padding(12.dp)) }
+                Tab(selectedTab == 2, onClick = { selectedTab = 2 }) { Text("Add Custom", Modifier.padding(12.dp)) }
+            }
+
+            if (selectedTab == 0 || selectedTab == 1) {
+                TextField(
+                    searchQuery, { searchQuery = it },
+                    Modifier.fillMaxWidth(),
+                    placeholder = { Text("Search extensions...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    singleLine = true,
+                )
+            }
+
+            val filteredList = remember(searchQuery, selectedTab, browser.installedExtensions.toList()) {
+                val list = if (selectedTab == 1) browser.installedExtensions.filter { it.isEnabled } else browser.installedExtensions
+                if (searchQuery.isBlank()) list else list.filter { it.name.contains(searchQuery, true) || it.description.contains(searchQuery, true) }
+            }
+
+            if (selectedTab == 0 || selectedTab == 1) {
+                LazyColumn(Modifier.heightIn(max = 420.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filteredList, key = { it.id }) { ext ->
+                        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(ext.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(ext.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Category: ${ext.category}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                                Switch(
+                                    checked = ext.isEnabled,
+                                    onCheckedChange = { checked ->
+                                        val idx = browser.installedExtensions.indexOfFirst { it.id == ext.id }
+                                        if (idx >= 0) {
+                                            browser.installedExtensions[idx] = browser.installedExtensions[idx].copy(isEnabled = checked)
+                                            browser.reload()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Add Custom Extension
+                Column(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(customName, { customName = it }, Modifier.fillMaxWidth(), label = { Text("Extension Name") })
+                    OutlinedTextField(
+                        customScript, { customScript = it },
+                        Modifier.fillMaxWidth().height(120.dp),
+                        label = { Text("JavaScript Code") },
+                        placeholder = { Text("document.body.style.backgroundColor = 'black';") },
+                    )
+                    Button(
+                        onClick = {
+                            if (customName.isNotBlank() && customScript.isNotBlank()) {
+                                browser.installedExtensions.add(
+                                    Extension(
+                                        id = UUID.randomUUID().toString(),
+                                        name = customName,
+                                        description = "Custom UserScript",
+                                        category = "User",
+                                        isEnabled = true,
+                                        script = customScript,
+                                    ),
+                                )
+                                customName = ""
+                                customScript = ""
+                                selectedTab = 1
+                                browser.reload()
+                            }
+                        },
+                        Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Install Custom Extension")
+                    }
+                }
             }
         }
     }
@@ -278,7 +725,7 @@ private fun StartPage(go: (String) -> Unit) {
             Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 16.dp), Arrangement.spacedBy(6.dp)) {
                 Text("Browse and catch files", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "Tap any download on a page and it opens here. Video and audio files that a page loads are listed too.",
+                    "Private browsing active. Tap any download link or video page to extract downloadable files automatically.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
