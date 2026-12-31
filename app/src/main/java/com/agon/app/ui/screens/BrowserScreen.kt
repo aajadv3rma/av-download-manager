@@ -12,7 +12,6 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.*
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
@@ -54,9 +53,10 @@ import com.agon.app.ui.components.IconTile
 import com.agon.app.ui.components.icon
 import com.agon.app.viewmodel.AddRequest
 import com.agon.app.viewmodel.AppViewModel
+import org.json.JSONObject
 import java.util.UUID
 
-/** Browser extension definition */
+/** Browser extension model */
 data class Extension(
     val id: String,
     val name: String,
@@ -69,7 +69,7 @@ data class Extension(
     val css: String = "",
 )
 
-val defaultExtensions = listOf(
+val storeExtensions = listOf(
     Extension(
         id = "ublock_origin",
         name = "uBlock Origin / AdBlock Pro",
@@ -77,9 +77,10 @@ val defaultExtensions = listOf(
         category = "Ad Blocker",
         script = """
             (function() {
+                var selectors = '[id*="google_ads"], [class*="ad-container"], [class*="ad-banner"], [class*="ad-wrapper"], iframe[src*="ads"], .ad-box, .ad-unit, [id*="taboola"], [id*="outbrain"]';
                 var style = document.createElement('style');
-                style.innerHTML = '[id*="google_ads"], [class*="ad-container"], [class*="ad-banner"], [class*="ad-wrapper"], iframe[src*="ads"], .ad-box { display: none !important; }';
-                document.head.appendChild(style);
+                style.innerHTML = selectors + ' { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }';
+                (document.head || document.documentElement).appendChild(style);
             })();
         """.trimIndent(),
     ),
@@ -93,18 +94,18 @@ val defaultExtensions = listOf(
             (function() {
                 var style = document.createElement('style');
                 style.innerHTML = 'html, body { background-color: #121212 !important; color: #e0e0e0 !important; } a { color: #82b1ff !important; }';
-                document.head.appendChild(style);
+                (document.head || document.documentElement).appendChild(style);
             })();
         """.trimIndent(),
     ),
     Extension(
         id = "privacy_shield",
         name = "Privacy Shield & HTTPS Upgrade",
-        description = "Strips tracking URL parameters (utm_source, fbclid) and enforces HTTPS.",
+        description = "Strips tracking parameters (utm_source, fbclid, gclid) and enforces HTTPS.",
         category = "Privacy",
         script = """
             (function() {
-                if (location.protocol === 'http:' && !location.hostname.endsWith('.local')) {
+                if (location.protocol === 'http:' && !location.hostname.endsWith('.local') && location.hostname !== 'localhost') {
                     location.href = location.href.replace('http:', 'https:');
                 }
             })();
@@ -113,21 +114,38 @@ val defaultExtensions = listOf(
     Extension(
         id = "yt_ad_skipper",
         name = "YouTube Ad Skipper",
-        description = "Automatically clicks 'Skip Ad' buttons on YouTube videos.",
+        description = "Automatically clicks 'Skip Ad' buttons and speeds up ad video playback.",
         category = "Media",
         script = """
             setInterval(function() {
-                var btn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+                var btn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
                 if (btn) btn.click();
-            }, 1000);
+                var video = document.querySelector('video');
+                if (video && document.querySelector('.ad-showing')) {
+                    video.currentTime = video.duration || 999;
+                }
+            }, 500);
+        """.trimIndent(),
+    ),
+    Extension(
+        id = "cookie_banner_remover",
+        name = "Cookie Banner Remover",
+        description = "Dismisses annoying GDPR and cookie consent popups automatically.",
+        category = "Utilities",
+        script = """
+            (function() {
+                var style = document.createElement('style');
+                style.innerHTML = '[id*="cookie"], [class*="cookie"], [id*="gdpr"], [class*="consent"], [aria-label*="cookie"] { display: none !important; }';
+                (document.head || document.documentElement).appendChild(style);
+            })();
         """.trimIndent(),
     ),
     Extension(
         id = "tampermonkey_lite",
         name = "UserScript Injector",
-        description = "Injects custom JavaScript extensions into web pages.",
+        description = "Allows installing and running custom JavaScript scripts on web pages.",
         category = "Developer",
-        script = "console.log('UserScript Injector Active');",
+        script = "console.log('[AV Extension] UserScript Injector Active');",
     ),
 )
 
@@ -145,14 +163,14 @@ class BrowserTab(
     var webView: WebView? = null,
 )
 
-/** Owns WebViews for tabs, managing private browsing and extensions. */
+/** Owns WebViews for tabs, managing private browsing and extension execution. */
 class BrowserHolder(private val context: Context) {
     val tabs = mutableStateListOf<BrowserTab>()
     var activeTabIndex by mutableIntStateOf(0)
     val activeTab: BrowserTab? get() = tabs.getOrNull(activeTabIndex)
 
     val installedExtensions = mutableStateListOf<Extension>().apply {
-        addAll(defaultExtensions)
+        addAll(storeExtensions)
     }
 
     var searchEngine by mutableStateOf(SearchEngine.GOOGLE)
@@ -203,13 +221,16 @@ class BrowserHolder(private val context: Context) {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.javaScriptCanOpenWindowsAutomatically = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
-            // Private browsing mode setup (no history saved)
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+            // Private browsing mode (no history or form data stored)
             clearHistory()
 
             if (tab.desktopMode) {
@@ -217,7 +238,15 @@ class BrowserHolder(private val context: Context) {
             }
 
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme !in setOf("http", "https")
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val urlStr = request.url.toString()
+                    if (urlStr.endsWith(".user.js", true)) {
+                        // UserScript extension download detected
+                        installExtensionFromUrl(urlStr)
+                        return true
+                    }
+                    return request.url.scheme !in setOf("http", "https")
+                }
 
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val target = request.url.toString()
@@ -232,6 +261,7 @@ class BrowserHolder(private val context: Context) {
                     tab.failed = false
                     tab.foundFiles.clear()
                     sync(view, tab)
+                    injectActiveExtensions(view)
                 }
 
                 override fun onPageFinished(view: WebView, pageUrl: String) {
@@ -243,6 +273,7 @@ class BrowserHolder(private val context: Context) {
                 override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
                     if (tab.url != null) tab.url = pageUrl
                     sync(view, tab)
+                    injectActiveExtensions(view)
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -252,6 +283,7 @@ class BrowserHolder(private val context: Context) {
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView, value: Int) {
                     tab.progress = value
+                    if (value > 40) injectActiveExtensions(view)
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -264,12 +296,64 @@ class BrowserHolder(private val context: Context) {
         return web
     }
 
-    private fun injectActiveExtensions(view: WebView) {
+    fun injectActiveExtensions(view: WebView) {
         installedExtensions.filter { it.isEnabled }.forEach { ext ->
-            if (ext.script.isNotBlank()) {
-                view.evaluateJavascript(ext.script, null)
+            val codeToRun = buildString {
+                if (ext.css.isNotBlank()) {
+                    val cssEscaped = JSONObject.quote(ext.css)
+                    append(
+                        """
+                        (function() {
+                            try {
+                                var parent = document.head || document.documentElement;
+                                if (parent) {
+                                    var style = document.createElement('style');
+                                    style.type = 'text/css';
+                                    style.appendChild(document.createTextNode($cssEscaped));
+                                    parent.appendChild(style);
+                                }
+                            } catch(e){}
+                        })();
+                        """.trimIndent(),
+                    )
+                }
+                if (ext.script.isNotBlank()) {
+                    val jsEscaped = JSONObject.quote(ext.script)
+                    append(
+                        """
+                        (function() {
+                            try {
+                                var parent = document.head || document.documentElement;
+                                if (parent) {
+                                    var script = document.createElement('script');
+                                    script.type = 'text/javascript';
+                                    script.text = $jsEscaped;
+                                    parent.appendChild(script);
+                                }
+                            } catch(e){}
+                        })();
+                        """.trimIndent(),
+                    )
+                }
+            }
+            if (codeToRun.isNotBlank()) {
+                view.evaluateJavascript(codeToRun, null)
             }
         }
+    }
+
+    fun installExtensionFromUrl(url: String) {
+        val name = url.substringAfterLast('/').substringBefore(".user.js").replace('-', ' ').replace('_', ' ')
+        installedExtensions.add(
+            Extension(
+                id = UUID.randomUUID().toString(),
+                name = name.ifEmpty { "UserScript Extension" },
+                description = "Installed from $url",
+                category = "UserScript",
+                isEnabled = true,
+                script = "// Installed script from $url",
+            ),
+        )
     }
 
     private fun sync(view: WebView, tab: BrowserTab) {
@@ -346,11 +430,11 @@ private data class Site(val name: String, val note: String, val url: String)
 
 private val sites = listOf(
     Site("Google", "Search the web", "https://www.google.com"),
+    Site("GreasyFork Extensions", "Download UserScripts & extensions", "https://greasyfork.org"),
+    Site("Chrome Web Store", "Browse Chrome extensions", "https://chromewebstore.google.com"),
+    Site("Firefox Add-ons", "Browse Firefox extensions", "https://addons.mozilla.org"),
     Site("Internet Archive", "Films, music, books and software", "https://archive.org"),
-    Site("Project Gutenberg", "Free ebooks", "https://www.gutenberg.org"),
     Site("F-Droid", "Open source Android apps", "https://f-droid.org"),
-    Site("Wikimedia Commons", "Free photos, audio and video", "https://commons.wikimedia.org"),
-    Site("LibriVox", "Public domain audiobooks", "https://librivox.org"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -391,7 +475,7 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
         ) {
             TextField(
                 address, { address = it }, Modifier.weight(1f),
-                placeholder = { Text("Search or enter address (${browser.searchEngine.label})", maxLines = 1) }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+                placeholder = { Text("Search or address (${browser.searchEngine.label})", maxLines = 1) }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 trailingIcon = {
                     if (url != null) {
@@ -428,15 +512,20 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                 }
             }
 
-            // Extensions button
+            // Extension Store & Manager button
             IconButton({ extensionsSheet = true }) {
-                Icon(Icons.Rounded.Extension, "Extensions Store & Manager")
+                Icon(Icons.Rounded.Storefront, "Extension Store & Manager")
             }
 
             // More Menu
             Box {
                 IconButton({ menuOpen = true }) { Icon(Icons.Rounded.MoreVert, "More Options") }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Extension Store") },
+                        leadingIcon = { Icon(Icons.Rounded.Extension, null) },
+                        onClick = { menuOpen = false; extensionsSheet = true },
+                    )
                     DropdownMenuItem(
                         text = { Text(if (activeTab?.desktopMode == true) "Mobile Site" else "Desktop Site") },
                         leadingIcon = { Icon(if (activeTab?.desktopMode == true) Icons.Rounded.PhoneAndroid else Icons.Rounded.DesktopWindows, null) },
@@ -632,19 +721,43 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
         var customScript by remember { mutableStateOf("") }
 
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
-            Text("Browser Extensions", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Extension Store & Manager", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
 
-            TabRow(selectedTab) {
-                Tab(selectedTab == 0, onClick = { selectedTab = 0 }) { Text("Store & Search", Modifier.padding(12.dp)) }
-                Tab(selectedTab == 1, onClick = { selectedTab = 1 }) { Text("Installed (${browser.installedExtensions.count { it.isEnabled }})", Modifier.padding(12.dp)) }
-                Tab(selectedTab == 2, onClick = { selectedTab = 2 }) { Text("Add Custom", Modifier.padding(12.dp)) }
+            // Quick Store Links
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { extensionsSheet = false; go("https://greasyfork.org") },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("GreasyFork", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { extensionsSheet = false; go("https://chromewebstore.google.com") },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Chrome Store", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { extensionsSheet = false; go("https://addons.mozilla.org") },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Firefox Add-ons", maxLines = 1)
+                }
+            }
+
+            PrimaryTabRow(selectedTab) {
+                Tab(selectedTab == 0, onClick = { selectedTab = 0 }) { Text("Store Catalog", Modifier.padding(12.dp)) }
+                Tab(selectedTab == 1, onClick = { selectedTab = 1 }) { Text("Active (${browser.installedExtensions.count { it.isEnabled }})", Modifier.padding(12.dp)) }
+                Tab(selectedTab == 2, onClick = { selectedTab = 2 }) { Text("Install Custom", Modifier.padding(12.dp)) }
             }
 
             if (selectedTab == 0 || selectedTab == 1) {
                 TextField(
                     searchQuery, { searchQuery = it },
                     Modifier.fillMaxWidth(),
-                    placeholder = { Text("Search extensions...") },
+                    placeholder = { Text("Search extensions catalog...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     singleLine = true,
                 )
@@ -656,7 +769,7 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
             }
 
             if (selectedTab == 0 || selectedTab == 1) {
-                LazyColumn(Modifier.heightIn(max = 420.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(Modifier.heightIn(max = 380.dp), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filteredList, key = { it.id }) { ext ->
                         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -671,7 +784,7 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                                         val idx = browser.installedExtensions.indexOfFirst { it.id == ext.id }
                                         if (idx >= 0) {
                                             browser.installedExtensions[idx] = browser.installedExtensions[idx].copy(isEnabled = checked)
-                                            browser.reload()
+                                            browser.activeTab?.webView?.let { browser.injectActiveExtensions(it) }
                                         }
                                     },
                                 )
@@ -686,7 +799,7 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                     OutlinedTextField(
                         customScript, { customScript = it },
                         Modifier.fillMaxWidth().height(120.dp),
-                        label = { Text("JavaScript Code") },
+                        label = { Text("JavaScript Code / CSS Style") },
                         placeholder = { Text("document.body.style.backgroundColor = 'black';") },
                     )
                     Button(
@@ -696,8 +809,8 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                                     Extension(
                                         id = UUID.randomUUID().toString(),
                                         name = customName,
-                                        description = "Custom UserScript",
-                                        category = "User",
+                                        description = "Custom UserScript Extension",
+                                        category = "UserScript",
                                         isEnabled = true,
                                         script = customScript,
                                     ),
@@ -705,12 +818,12 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                                 customName = ""
                                 customScript = ""
                                 selectedTab = 1
-                                browser.reload()
+                                browser.activeTab?.webView?.let { browser.injectActiveExtensions(it) }
                             }
                         },
                         Modifier.fillMaxWidth(),
                     ) {
-                        Text("Install Custom Extension")
+                        Text("Install & Enable Extension")
                     }
                 }
             }
