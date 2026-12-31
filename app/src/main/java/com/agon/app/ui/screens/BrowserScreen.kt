@@ -54,7 +54,17 @@ import com.agon.app.ui.components.icon
 import com.agon.app.viewmodel.AddRequest
 import com.agon.app.viewmodel.AppViewModel
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.util.UUID
+
+/** Known ad servers and trackers to block at network layer */
+private val AD_DOMAINS = listOf(
+    "googleads", "doubleclick.net", "googlesyndication", "adservice.google",
+    "pagead2.googlesyndication", "adnxs.com", "popads.net", "taboola.com",
+    "outbrain.com", "adsystem.com", "pubmatic.com", "rubiconproject.com",
+    "criteo.com", "amazon-adsystem.com", "adform.net", "adroll.com",
+    "smartadserver.com", "/adservice/", "/pagead/", "/ads/", "adbanner",
+)
 
 /** Browser extension model */
 data class Extension(
@@ -75,6 +85,7 @@ val storeExtensions = listOf(
         name = "uBlock Origin / AdBlock Pro",
         description = "Blocks popups, ad banners, tracking scripts, and anti-adblockers.",
         category = "Ad Blocker",
+        isEnabled = true,
         script = """
             (function() {
                 var selectors = '[id*="google_ads"], [class*="ad-container"], [class*="ad-banner"], [class*="ad-wrapper"], iframe[src*="ads"], .ad-box, .ad-unit, [id*="taboola"], [id*="outbrain"]';
@@ -103,6 +114,7 @@ val storeExtensions = listOf(
         name = "Privacy Shield & HTTPS Upgrade",
         description = "Strips tracking parameters (utm_source, fbclid, gclid) and enforces HTTPS.",
         category = "Privacy",
+        isEnabled = true,
         script = """
             (function() {
                 if (location.protocol === 'http:' && !location.hostname.endsWith('.local') && location.hostname !== 'localhost') {
@@ -116,6 +128,7 @@ val storeExtensions = listOf(
         name = "YouTube Ad Skipper",
         description = "Automatically clicks 'Skip Ad' buttons and speeds up ad video playback.",
         category = "Media",
+        isEnabled = true,
         script = """
             setInterval(function() {
                 var btn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
@@ -230,18 +243,23 @@ class BrowserHolder(private val context: Context) {
             settings.loadWithOverviewMode = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
-            // Private browsing mode (no history or form data stored)
+            // Private browsing mode (no history saved)
             clearHistory()
-
-            if (tab.desktopMode) {
-                settings.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val urlStr = request.url.toString()
+                    val host = request.url.host?.lowercase().orEmpty()
+
+                    // Auto Desktop UA for Extension Stores (Chrome Web Store, Firefox Add-ons)
+                    val isExtensionStore = host.contains("chromewebstore") || host.contains("chrome.google.com") || host.contains("addons.mozilla.org") || host.contains("greasyfork")
+                    if (isExtensionStore || tab.desktopMode) {
+                        view.settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                    } else {
+                        view.settings.userAgentString = null
+                    }
+
                     if (urlStr.endsWith(".user.js", true)) {
-                        // UserScript extension download detected
                         installExtensionFromUrl(urlStr)
                         return true
                     }
@@ -250,6 +268,13 @@ class BrowserHolder(private val context: Context) {
 
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val target = request.url.toString()
+
+                    // AdBlocker network interceptor
+                    val adBlockEnabled = installedExtensions.any { it.id == "ublock_origin" && it.isEnabled }
+                    if (adBlockEnabled && AD_DOMAINS.any { target.contains(it, ignoreCase = true) }) {
+                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+
                     if (Http.isHttpUrl(target) && looksLikeFile(target)) {
                         main.post { if (target !in tab.foundFiles) tab.foundFiles.add(target) }
                     }
@@ -260,6 +285,13 @@ class BrowserHolder(private val context: Context) {
                     tab.url = pageUrl
                     tab.failed = false
                     tab.foundFiles.clear()
+
+                    val host = Uri.parse(pageUrl).host?.lowercase().orEmpty()
+                    val isExtensionStore = host.contains("chromewebstore") || host.contains("chrome.google.com") || host.contains("addons.mozilla.org") || host.contains("greasyfork")
+                    if (isExtensionStore || tab.desktopMode) {
+                        view.settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                    }
+
                     sync(view, tab)
                     injectActiveExtensions(view)
                 }
@@ -283,7 +315,7 @@ class BrowserHolder(private val context: Context) {
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView, value: Int) {
                     tab.progress = value
-                    if (value > 40) injectActiveExtensions(view)
+                    if (value > 30) injectActiveExtensions(view)
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -400,7 +432,7 @@ class BrowserHolder(private val context: Context) {
         tab.desktopMode = !tab.desktopMode
         tab.webView?.let { web ->
             web.settings.userAgentString = if (tab.desktopMode) {
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
             } else null
             web.reload()
         }
@@ -430,9 +462,9 @@ private data class Site(val name: String, val note: String, val url: String)
 
 private val sites = listOf(
     Site("Google", "Search the web", "https://www.google.com"),
-    Site("GreasyFork Extensions", "Download UserScripts & extensions", "https://greasyfork.org"),
-    Site("Chrome Web Store", "Browse Chrome extensions", "https://chromewebstore.google.com"),
-    Site("Firefox Add-ons", "Browse Firefox extensions", "https://addons.mozilla.org"),
+    Site("Chrome Web Store", "Search & install Chrome extensions", "https://chromewebstore.google.com"),
+    Site("Firefox Add-ons Store", "Search & install Firefox extensions", "https://addons.mozilla.org"),
+    Site("GreasyFork Store", "Download UserScripts & extensions", "https://greasyfork.org"),
     Site("Internet Archive", "Films, music, books and software", "https://archive.org"),
     Site("F-Droid", "Open source Android apps", "https://f-droid.org"),
 )
@@ -464,7 +496,13 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
     BackHandler(activeTab?.url != null) {
         if (activeTab?.canGoBack == true) browser.back() else browser.home()
     }
-    val go = { text: String -> focus.clearFocus(); browser.go(text) }
+
+    val submitSearch = {
+        if (address.isNotBlank()) {
+            browser.go(address)
+            focus.clearFocus()
+        }
+    }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
         // Top Toolbar
@@ -478,13 +516,21 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                 placeholder = { Text("Search or address (${browser.searchEngine.label})", maxLines = 1) }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 trailingIcon = {
-                    if (url != null) {
-                        if ((activeTab?.progress ?: 100) < 100) IconButton({ browser.stop() }) { Icon(Icons.Rounded.Close, "Stop loading") }
-                        else IconButton({ browser.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                    Row {
+                        if (address.isNotBlank() && address != url) {
+                            IconButton(onClick = submitSearch) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Go") }
+                        } else if (url != null) {
+                            if ((activeTab?.progress ?: 100) < 100) IconButton({ browser.stop() }) { Icon(Icons.Rounded.Close, "Stop loading") }
+                            else IconButton({ browser.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                        }
                     }
                 },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
-                keyboardActions = KeyboardActions(onGo = { go(address) }),
+                keyboardActions = KeyboardActions(
+                    onGo = { submitSearch() },
+                    onSearch = { submitSearch() },
+                    onDone = { submitSearch() },
+                ),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
@@ -586,7 +632,7 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
         }
 
         if (url == null) {
-            StartPage(go)
+            StartPage { text -> submitSearch(); browser.go(text) }
             return@Column
         }
 
@@ -725,25 +771,25 @@ fun BrowserScreen(vm: AppViewModel, browser: BrowserHolder) {
                 Text("Extension Store & Manager", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
 
-            // Quick Store Links
+            // Quick Extension Stores (Loaded with Desktop User-Agent automatically)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { extensionsSheet = false; go("https://greasyfork.org") },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("GreasyFork", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = { extensionsSheet = false; go("https://chromewebstore.google.com") },
+                    onClick = { extensionsSheet = false; browser.go("https://chromewebstore.google.com") },
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Chrome Store", maxLines = 1)
                 }
                 OutlinedButton(
-                    onClick = { extensionsSheet = false; go("https://addons.mozilla.org") },
+                    onClick = { extensionsSheet = false; browser.go("https://addons.mozilla.org") },
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Firefox Add-ons", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { extensionsSheet = false; browser.go("https://greasyfork.org") },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("GreasyFork", maxLines = 1)
                 }
             }
 
